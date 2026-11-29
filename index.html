@@ -813,7 +813,7 @@ function statusHTML(){
     ? `<span class="pill ai" data-ai-status title="Analysis and chat use Claude"><span class="dot"></span>AI<span class="only-desktop">&nbsp;· Claude</span></span>`
     : `<span class="pill off" data-ai-status title="No AI connection, so InLens uses its built-in analyser"><span class="dot"></span>Offline<span class="only-desktop">&nbsp;· built-in analyser</span></span>`;
 }
-function paintStatus(){ $$('[data-ai-status]').forEach(el => el.outerHTML = statusHTML()); }
+function paintStatus(){ $$('[data-ai-status]').forEach(el => el.outerHTML = statusHTML()); $$('[data-tx-off]').forEach(el => el.hidden = !AI.decided || AI.transcribe); }
 (async () => {
   try {
     const s = window.claude && window.claude.use ? await window.claude.use('sample') : null;
@@ -1484,7 +1484,7 @@ interview(r){
 },
 add(r){
   const d = U(), prs = projectsSorted(), pid = r.args[0] && d.projects[r.args[0]] ? r.args[0] : (prs[0] ? prs[0].id : '');
-  const audioOk = AI.transcribe, firstSrc = audioOk ? 'audio' : 'paste';
+  const firstSrc = 'audio', fmts = ['.mp3', '.m4a', '.wav', '.webm', '.ogg', '.mp4'];
   return {title:'Add interview', html:`<div class="stack lg" style="max-width:760px">
     <p class="muted">InLens reads the interview, hides personal details, finds pain points and requests, and adds them to your project's themes.</p>
     <form class="card stack lg" id="add-form" novalidate>
@@ -1495,8 +1495,9 @@ add(r){
       <div class="field"><span class="label">Language</span><div class="seg" role="group" aria-label="Language" data-seg="lang">${['Auto','English','Hinglish','Hindi'].map((l, i) => `<button type="button" aria-pressed="${i === 0}" data-v="${l}">${l}</button>`).join('')}</div></div>
       <div class="field"><span class="label">Source</span><div class="seg" role="tablist" aria-label="Source" data-seg="src">${[['audio','Upload recording'],['file','Upload file'],['paste','Paste text']].map(([v, l]) => `<button type="button" aria-pressed="${v === firstSrc}" data-v="${v}">${l}</button>`).join('')}</div></div>
       <div data-src-pane="audio" class="stack" ${firstSrc === 'audio' ? '' : 'hidden'}>
-        ${audioOk ? `<label class="drop" id="drop-audio"><span class="ico">${icon('audio', 'lg')}</span><strong>Drop your interview recording or choose a file</strong><span class="xs muted">.mp3, .m4a, .wav, .webm, .ogg or .mp4 · up to about 90 minutes · long recordings are split into parts and transcribed with Whisper, Hinglish supported</span><input type="file" id="a-audio" accept="audio/*,.mp3,.m4a,.wav,.webm,.ogg,.mp4,video/mp4" class="sr"></label><div id="audio-out"></div>`
-        : `<div class="card tint stack"><div class="row">${icon('info')}<strong class="sm">Recording upload is switched off on this site</strong></div><p class="sm muted">Recordings are transcribed on InLens's server with Whisper, which needs an OpenAI key on this deployment. Until it's on, upload your call's caption file (.vtt or .srt) under Upload file, or paste the transcript.</p></div>`}
+        <label class="drop" id="drop-audio"><span class="ico">${icon('audio', 'lg')}</span><strong>Drop your interview recording here</strong><span class="row wrap" style="justify-content:center;gap:6px">${fmts.map(f => `<span class="chip">${f}</span>`).join('')}</span><span class="xs muted">Up to about 90 minutes · long recordings are split into parts and transcribed with Whisper · Hinglish supported</span><span class="btn btn-secondary" aria-hidden="true">${icon('upload', 'sm')}Choose recording</span><input type="file" id="a-audio" accept="audio/*,video/mp4,video/quicktime,.mp3,.m4a,.wav,.webm,.ogg,.mp4,.mov" class="sr"></label>
+        <div id="audio-out"></div>
+        <div data-tx-off ${AI.decided && !AI.transcribe ? '' : 'hidden'} class="card tint stack"><div class="row">${icon('info')}<strong class="sm">Transcription isn't switched on for this site yet</strong></div><p class="sm muted">Recordings are transcribed on InLens's server with Whisper, which needs an OpenAI key on this deployment. Until then, upload the call's caption file (.vtt or .srt) under Upload file, or paste the transcript.</p></div>
       </div>
       <div data-src-pane="file" class="stack" ${firstSrc === 'file' ? '' : 'hidden'}>
         <label class="drop" id="drop-file"><span class="ico">${icon('upload', 'lg')}</span><strong>Drop a transcript or choose a file</strong><span class="xs muted">.txt, .docx, .pdf, .vtt or .srt · Zoom and Meet captions work</span><input type="file" id="a-file" accept=".txt,.md,.docx,.pdf,.vtt,.srt" class="sr"></label>
@@ -1539,7 +1540,7 @@ add(r){
     };
     [['#drop-file', '#a-file', 'file'], ['#drop-audio', '#a-audio', 'audio']].forEach(([dz, inp, kind]) => {
       const z = $(dz, main), i = $(inp, main); if(!z) return;
-      i.addEventListener('change', () => i.files[0] && handle(i.files[0], kind));
+      i.addEventListener('change', () => { i.files[0] && handle(i.files[0], kind); i.value = ''; });
       ['dragenter', 'dragover'].forEach(ev => z.addEventListener(ev, e => { e.preventDefault(); z.classList.add('over'); }));
       ['dragleave', 'drop'].forEach(ev => z.addEventListener(ev, e => { e.preventDefault(); z.classList.remove('over'); }));
       z.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; f && handle(f, kind); });
