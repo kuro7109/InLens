@@ -880,11 +880,65 @@ async function aiChat(turns, context, onText, signal){
   if(!r.ok){ const e = new Error('server ' + r.status); e.code = r.status === 429 ? 'rate_limited' : r.status === 503 ? 'sampling_disabled' : 'upstream'; throw e; }
   const j = await r.json(); const text = String(j && j.text || ''); onText && onText({text}); return {text};
 }
-async function transcribeAudio(file, language){
-  const audio = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(file); });
-  const r = await fetch(API + 'transcribe', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({audio, filename:file.name, language})});
+/* Audio transcription. Small files go to Whisper as they are. Longer recordings are decoded in the
+   browser, turned into 16 kHz mono, cut at quiet moments into 68–80 s parts (each under the 3 MB
+   server limit), transcribed one by one and joined. */
+const TX = {limit:3 * 1024 * 1024, rate:16000, chunkSec:80, maxMin:90, maxBytes:300 * 1024 * 1024};
+const toDataURL = blob => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
+async function postAudio(audio, filename, language){
+  const r = await fetch(API + 'transcribe', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({audio, filename, language})});
   if(!r.ok) throw new Error('transcribe ' + r.status);
-  const j = await r.json(); return String(j.text || '');
+  const j = await r.json(); return String(j.text || '').trim();
+}
+async function decodeToMono(file){
+  const AC = window.AudioContext || window.webkitAudioContext; if(!AC) throw new Error('decode');
+  let ctx; try { ctx = new AC({sampleRate:TX.rate}); } catch(_){ ctx = new AC(); }
+  try {
+    let ab; try { ab = await ctx.decodeAudioData(await file.arrayBuffer()); } catch(_){ throw new Error('decode'); }
+    const chans = Array.from({length:ab.numberOfChannels}, (_, c) => ab.getChannelData(c)), len = ab.length;
+    let mono = chans[0];
+    if(chans.length > 1){ mono = new Float32Array(len); for(const ch of chans) for(let i = 0; i < len; i++) mono[i] += ch[i] / chans.length; }
+    if(ab.sampleRate !== TX.rate){ // average down to 16 kHz if the browser ignored the requested rate
+      const ratio = ab.sampleRate / TX.rate, n = Math.floor(len / ratio), out = new Float32Array(n);
+      for(let i = 0; i < n; i++){ const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio)); let s = 0; for(let j = a; j < b; j++) s += mono[j]; out[i] = s / (b - a); }
+      mono = out;
+    }
+    return mono;
+  } finally { try { ctx.close(); } catch(_){} }
+}
+function splitAtPauses(data){
+  const R = TX.rate, max = TX.chunkSec * R, look = 12 * R, frame = Math.round(R * 0.02), parts = [];
+  let start = 0;
+  while(data.length - start > max){
+    let cut = start + max, low = Infinity;
+    for(let f = start + max - look; f + frame <= start + max; f += frame){ // quietest 20 ms in the last 12 s
+      let e = 0; for(let i = f; i < f + frame; i++) e += data[i] * data[i];
+      if(e < low){ low = e; cut = f + (frame >> 1); }
+    }
+    parts.push(data.subarray(start, cut)); start = cut;
+  }
+  if(data.length - start > R / 2) parts.push(data.subarray(start));
+  return parts;
+}
+function wavBlob(samples){
+  const R = TX.rate, buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+  const w = (o, s) => { for(let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, R, true); v.setUint32(28, R * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  for(let i = 0; i < samples.length; i++){ const s = Math.max(-1, Math.min(1, samples[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+  return new Blob([buf], {type:'audio/wav'});
+}
+async function transcribeAudio(file, language, onProgress = () => {}){
+  if(file.size > TX.maxBytes) throw new Error('big');
+  const isVideo = /^video\/(mp4|quicktime)/.test(file.type) || /\.(mp4|mov)$/i.test(file.name);
+  if(file.size <= TX.limit && !isVideo){ onProgress(1, 1); return postAudio(await toDataURL(file), file.name, language); }
+  onProgress(0, 0, 'prep');
+  const data = await decodeToMono(file);
+  if(data.length / TX.rate > TX.maxMin * 60) throw new Error('long');
+  const parts = splitAtPauses(data), base = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'interview', texts = [];
+  for(let i = 0; i < parts.length; i++){ onProgress(i + 1, parts.length); texts.push(await postAudio(await toDataURL(wavBlob(parts[i])), `${base}-part${i + 1}.wav`, language)); }
+  return texts.filter(Boolean).join('\n');
 }
 
 /* ================= Privacy & transcript helpers ================= */
@@ -1430,7 +1484,7 @@ interview(r){
 },
 add(r){
   const d = U(), prs = projectsSorted(), pid = r.args[0] && d.projects[r.args[0]] ? r.args[0] : (prs[0] ? prs[0].id : '');
-  const audioOk = AI.transcribe;
+  const audioOk = AI.transcribe, firstSrc = audioOk ? 'audio' : 'paste';
   return {title:'Add interview', html:`<div class="stack lg" style="max-width:760px">
     <p class="muted">InLens reads the interview, hides personal details, finds pain points and requests, and adds them to your project's themes.</p>
     <form class="card stack lg" id="add-form" novalidate>
@@ -1439,18 +1493,18 @@ add(r){
         <div class="field"><label for="a-title">Interview name</label><input class="input" id="a-title" placeholder="e.g. P4 · Founder, Jaipur" maxlength="70"><span class="hint">Use a label, not the participant's real name.</span></div>
       </div>
       <div class="field"><span class="label">Language</span><div class="seg" role="group" aria-label="Language" data-seg="lang">${['Auto','English','Hinglish','Hindi'].map((l, i) => `<button type="button" aria-pressed="${i === 0}" data-v="${l}">${l}</button>`).join('')}</div></div>
-      <div class="field"><span class="label">Source</span><div class="seg" role="tablist" aria-label="Source" data-seg="src">${[['paste','Paste text','paste'],['file','Upload file','upload'],['audio','Audio','audio']].map(([v, l], i) => `<button type="button" aria-pressed="${i === 0}" data-v="${v}">${l}</button>`).join('')}</div></div>
-      <div data-src-pane="paste" class="stack">
-        <textarea class="textarea" id="a-text" placeholder="Paste the transcript. Speaker labels like &quot;Interviewer:&quot; and &quot;P1:&quot; help InLens quote the right person."></textarea>
-        <div class="row wrap"><span class="xs muted">Try a sample:</span>${TRY_SAMPLES.map(s => `<button type="button" class="chip" data-act="try" data-key="${s.key}">${esc(s.label)}</button>`).join('')}</div>
+      <div class="field"><span class="label">Source</span><div class="seg" role="tablist" aria-label="Source" data-seg="src">${[['audio','Upload recording'],['file','Upload file'],['paste','Paste text']].map(([v, l]) => `<button type="button" aria-pressed="${v === firstSrc}" data-v="${v}">${l}</button>`).join('')}</div></div>
+      <div data-src-pane="audio" class="stack" ${firstSrc === 'audio' ? '' : 'hidden'}>
+        ${audioOk ? `<label class="drop" id="drop-audio"><span class="ico">${icon('audio', 'lg')}</span><strong>Drop your interview recording or choose a file</strong><span class="xs muted">.mp3, .m4a, .wav, .webm, .ogg or .mp4 · up to about 90 minutes · long recordings are split into parts and transcribed with Whisper, Hinglish supported</span><input type="file" id="a-audio" accept="audio/*,.mp3,.m4a,.wav,.webm,.ogg,.mp4,video/mp4" class="sr"></label><div id="audio-out"></div>`
+        : `<div class="card tint stack"><div class="row">${icon('info')}<strong class="sm">Recording upload is switched off on this site</strong></div><p class="sm muted">Recordings are transcribed on InLens's server with Whisper, which needs an OpenAI key on this deployment. Until it's on, upload your call's caption file (.vtt or .srt) under Upload file, or paste the transcript.</p></div>`}
       </div>
-      <div data-src-pane="file" class="stack" hidden>
+      <div data-src-pane="file" class="stack" ${firstSrc === 'file' ? '' : 'hidden'}>
         <label class="drop" id="drop-file"><span class="ico">${icon('upload', 'lg')}</span><strong>Drop a transcript or choose a file</strong><span class="xs muted">.txt, .docx, .pdf, .vtt or .srt · Zoom and Meet captions work</span><input type="file" id="a-file" accept=".txt,.md,.docx,.pdf,.vtt,.srt" class="sr"></label>
         <div id="file-out"></div>
       </div>
-      <div data-src-pane="audio" class="stack" hidden>
-        ${audioOk ? `<label class="drop" id="drop-audio"><span class="ico">${icon('audio', 'lg')}</span><strong>Drop a recording or choose a file</strong><span class="xs muted">.mp3, .m4a, .wav or .webm up to 3 MB · transcribed with Whisper, Hinglish supported</span><input type="file" id="a-audio" accept="audio/*,.mp3,.m4a,.wav,.webm,.ogg" class="sr"></label><div id="audio-out"></div>`
-        : `<div class="card tint stack"><div class="row">${icon('info')}<strong class="sm">Audio needs the deployed site</strong></div><p class="sm muted">Recordings are transcribed on InLens's server, which isn't connected here. Paste the transcript or upload your call's caption file (.vtt) instead.</p></div>`}
+      <div data-src-pane="paste" class="stack" ${firstSrc === 'paste' ? '' : 'hidden'}>
+        <textarea class="textarea" id="a-text" placeholder="Paste the transcript. Speaker labels like &quot;Interviewer:&quot; and &quot;P1:&quot; help InLens quote the right person."></textarea>
+        <div class="row wrap"><span class="xs muted">Try a sample:</span>${TRY_SAMPLES.map(s => `<button type="button" class="chip" data-act="try" data-key="${s.key}">${esc(s.label)}</button>`).join('')}</div>
       </div>
       <div class="row"><span class="grow"><strong class="sm">Hide personal details before analysis</strong><br><span class="xs muted">Phone numbers, emails, card and ID numbers become [REDACTED].</span></span><button type="button" class="toggle" role="switch" aria-checked="${d.profile.redact !== false}" aria-label="Hide personal details" data-act="toggle" id="a-redact"></button></div>
       <div class="row wrap between"><span class="xs muted" id="a-count">0 words</span><button class="btn btn-primary" type="submit" id="a-go" disabled>${icon('spark', 'sm')}Analyse interview</button></div>
@@ -1463,10 +1517,14 @@ add(r){
     $$('[data-seg="src"] button', main).forEach(b => b.addEventListener('click', () => { $$('[data-src-pane]', main).forEach(p => p.hidden = p.dataset.srcPane !== b.dataset.v); }));
     const handle = async (file, kind) => {
       const out = $(kind === 'audio' ? '#audio-out' : '#file-out', main);
-      out.innerHTML = `<div class="file-chip"><span class="spin"></span><span class="sm grow">${kind === 'audio' ? 'Transcribing' : 'Reading'} ${esc(file.name)}…</span></div>`;
+      out.innerHTML = `<div class="file-chip"><span class="spin"></span><span class="sm grow" data-progress>${kind === 'audio' ? 'Transcribing' : 'Reading'} ${esc(file.name)}…</span></div>`;
+      const say = t => { const p = $('[data-progress]', out); if(p) p.textContent = t; };
       try {
         let text;
-        if(kind === 'audio'){ if(file.size > 3 * 1024 * 1024) throw new Error('big'); text = await transcribeAudio(file, $('[data-seg="lang"] [aria-pressed="true"]', main).dataset.v); }
+        if(kind === 'audio'){
+          text = await transcribeAudio(file, $('[data-seg="lang"] [aria-pressed="true"]', main).dataset.v, (i, n, stage) =>
+            say(stage === 'prep' ? `Preparing ${file.name}…` : n > 1 ? `Transcribing ${file.name} · part ${i} of ${n}…` : `Transcribing ${file.name}…`));
+        }
         else text = await readTranscriptFile(file);
         text = String(text || '').trim();
         if(text.split(/\s+/).length < 12) throw new Error('short');
@@ -1475,7 +1533,7 @@ add(r){
         out.innerHTML = `<div class="file-chip">${icon('check')}<span class="sm grow"><strong>${esc(file.name)}</strong> · ${plural(text.split(/\s+/).length, 'word')} ready. Review it under Paste text if you like.</span></div>`;
         celebrate(out.firstElementChild);
       } catch(err){
-        const m = err.message === 'big' ? 'That recording is over 3 MB. Trim it or upload the transcript instead.' : err.message === 'short' ? 'There was almost no text in that file.' : err.message === 'type' ? 'That file type isn\'t supported. Use .txt, .docx, .pdf, .vtt or .srt.' : kind === 'audio' ? 'Couldn\'t transcribe that recording. Try a shorter clip or paste the transcript.' : 'Couldn\'t read that file. Copy the text and paste it instead.';
+        const m = err.message === 'big' ? 'That file is too large. Upload a recording of up to about 90 minutes, or the transcript instead.' : err.message === 'long' ? 'That recording is over 90 minutes. Split it into shorter parts, or upload the transcript instead.' : err.message === 'decode' ? 'This browser couldn\'t read that recording. Try an .mp3, .m4a or .wav file, or upload the transcript.' : err.message === 'transcribe 503' ? 'Transcription isn\'t switched on for this site. Upload the caption file or paste the transcript.' : err.message === 'short' ? 'There was almost no text in that file.' : err.message === 'type' ? 'That file type isn\'t supported. Use .txt, .docx, .pdf, .vtt or .srt.' : kind === 'audio' ? 'Couldn\'t transcribe that recording. Try a shorter clip or paste the transcript.' : 'Couldn\'t read that file. Copy the text and paste it instead.';
         out.innerHTML = `<div class="file-chip" style="background:var(--warn-tint);color:var(--warn)">${icon('alert')}<span class="sm grow">${m}</span></div>`; buzz([10, 40, 10]);
       }
     };
