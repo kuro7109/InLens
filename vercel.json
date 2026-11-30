@@ -5,7 +5,8 @@
   "functions": {
     "api/analyze.js": { "maxDuration": 60 },
     "api/chat.js": { "maxDuration": 30 },
-    "api/transcribe.js": { "maxDuration": 60 }
+    "api/transcribe.js": { "maxDuration": 60 },
+    "api/meeting.js": { "maxDuration": 30 }
   },
   "headers": [
     {
