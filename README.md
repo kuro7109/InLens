@@ -27,7 +27,7 @@ Built for startup PMs, UX researchers and founders who run their own interviews.
 ## Features
 
 - **Accounts and onboarding:** sign up, log in, or explore with sample data; a 4-step onboarding (role, conversations you analyse, interview languages, digest email) with multi-select chips and write-your-own answers, all editable later in Profile.
-- **Add interview:** paste text, upload `.txt`, `.docx`, `.pdf`, `.vtt` or `.srt`, or upload audio (on the deployed site). Two sample transcripts are one tap away, including a Hinglish one.
+- **Add interview:** upload a call recording (the default when transcription is on): `.mp3`, `.m4a`, `.wav`, `.webm`, `.ogg` or `.mp4`, up to about 90 minutes. Long recordings are decoded in the browser, cut at pauses into ~80-second parts and transcribed with Whisper one by one, with progress shown. Or upload `.txt`, `.docx`, `.pdf`, `.vtt` or `.srt`, or paste text. Sample transcripts are one tap away, including a Hinglish one.
 - **Agent pipeline you can watch:** read → protect privacy → find pain points and requests → check quotes and emotion → group into themes → prepare the digest.
 - **Explainable insights:** every quote is matched to its transcript line; unmatched quotes are flagged and their confidence drops. "View in transcript" jumps to the highlighted line.
 - **Human in the loop:** edit, verify or remove any theme or insight; regroup themes on demand.
