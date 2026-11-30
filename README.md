@@ -2,7 +2,7 @@
 
 **Filter the noise. Amplify user truth.**
 
-InLens turns user interviews into decisions. Upload a transcript, document or call recording; InLens hides personal details, finds pain points and feature requests, groups them into themes across interviews with word-for-word quotes, and drafts an email digest for your team. It reads Hinglish code-switching and keeps quotes as spoken.
+InLens turns user interviews into decisions. Send InLens into the call as a notetaker, or upload a transcript, document or call recording; InLens hides personal details, finds pain points and feature requests, groups them into themes across interviews with word-for-word quotes, drafts an email digest for your team, and coaches you on how you ran the interview. It reads Hinglish code-switching and keeps quotes as spoken.
 
 Built for startup PMs, UX researchers and founders who run their own interviews.
 
@@ -18,7 +18,8 @@ Built for startup PMs, UX researchers and founders who run their own interviews.
 | `api/analyze.js` | Analyses one interview, or regroups a project's themes (Claude) |
 | `api/chat.js` | "Ask InLens" answers about a project (Claude) |
 | `api/transcribe.js` | Optional: transcribes audio uploads (OpenAI Whisper) |
-| `api/status.js` | Tells the app whether AI and transcription are switched on |
+| `api/meeting.js` | Optional: the meeting agent. Sends a notetaker bot into Google Meet, Zoom or Teams calls and fetches the transcript (Recall.ai) |
+| `api/status.js` | Tells the app whether AI, transcription and the meeting agent are switched on |
 | `api/_prompts.js` | Prompt templates, shared with `src/app.js` |
 | `src/` | Editable sources: `a.html` (styles + markup), `data.js` (sample project), `app.js` (logic) |
 | `scripts/bundle.mjs` | Rebuilds `index.html` from `src/` and embeds the mascot images |
@@ -27,8 +28,10 @@ Built for startup PMs, UX researchers and founders who run their own interviews.
 ## Features
 
 - **Accounts and onboarding:** sign up, log in, or explore with sample data; a 4-step onboarding (role, conversations you analyse, interview languages, digest email) with multi-select chips and write-your-own answers, all editable later in Profile.
-- **Add interview:** paste text, upload `.txt`, `.docx`, `.pdf`, `.vtt` or `.srt`, or upload audio (on the deployed site). Two sample transcripts are one tap away, including a Hinglish one.
-- **Agent pipeline you can watch:** read → protect privacy → find pain points and requests → check quotes and emotion → group into themes → prepare the digest.
+- **Add interview:** upload a call recording (the default when transcription is on): `.mp3`, `.m4a`, `.wav`, `.webm`, `.ogg` or `.mp4`, up to about 90 minutes. Long recordings are decoded in the browser, cut at pauses into ~80-second parts and transcribed with Whisper one by one, with progress shown. Or upload `.txt`, `.docx`, `.pdf`, `.vtt` or `.srt`, or paste text. Sample transcripts are one tap away, including a Hinglish one.
+- **Meeting agent:** paste a Google Meet, Zoom or Teams link (now, or at a set time) and InLens joins as "InLens Notetaker", says hello in the meeting chat, and listens. When the call ends, the transcript comes back, your voice becomes "Interviewer" and everyone else P1, P2…, and the full pipeline runs by itself. The app checks on the call every 20 seconds while it's open, or when you come back. You can stop it mid-call and still keep what it heard.
+- **Interview coach:** after every interview InLens reviews the interviewer, not the participant: share of the words you spoke (aim for under 30%), open vs closed vs leading questions, two questions asked at once, follow-ups on what they said, and moments where the participant mentioned a problem or workaround and you moved on. With AI on, Claude explains why each weak question was weak and suggests a better way to ask it; every quoted question is checked against the transcript. A score out of 10 and "next time" tips also go into the email digest.
+- **Agent pipeline you can watch:** read → protect privacy → find pain points and requests → check quotes and emotion → coach the interviewer → group into themes → prepare the digest.
 - **Explainable insights:** every quote is matched to its transcript line; unmatched quotes are flagged and their confidence drops. "View in transcript" jumps to the highlighted line.
 - **Human in the loop:** edit, verify or remove any theme or insight; regroup themes on demand.
 - **Requests, search and digest:** feature requests ranked by how many participants asked; search across every project; an email digest you can open in your mail app or copy.
@@ -45,6 +48,7 @@ Built for startup PMs, UX researchers and founders who run their own interviews.
 3. Environment variables:
    - `ANTHROPIC_API_KEY`: required for AI analysis, theme grouping and chat.
    - `OPENAI_API_KEY`: optional, turns on audio transcription (Whisper).
+   - `RECALL_API_KEY`: optional, turns on the meeting agent ([Recall.ai](https://www.recall.ai)). Also set `RECALL_REGION` to your key's region (default `us-west-2`), and optionally `RECALL_LANGUAGE` (e.g. `en`, `hi`).
    - Optional: `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`), `ANTHROPIC_CHAT_MODEL` (default `claude-haiku-5-5`).
 4. Deploy. Every push to `main` redeploys.
 
@@ -55,7 +59,8 @@ If you add keys after the first deploy, redeploy so the functions pick them up. 
 - Keys live only in Vercel's environment variables. They're never in the HTML or sent to the browser.
 - The functions only accept requests from the same site (add more with `ALLOWED_ORIGINS`), validate sizes, and keep the prompts on the server; the browser only sends data.
 - Transcripts are redacted in the browser before they're sent.
-- Set a monthly spend limit on your Anthropic and OpenAI accounts.
+- Set a monthly spend limit on your Anthropic, OpenAI and Recall.ai accounts.
+- The meeting agent announces itself in the meeting chat, and the app asks you to confirm you'll tell participants before it sends the notetaker.
 
 ## GitHub Pages (static only)
 
